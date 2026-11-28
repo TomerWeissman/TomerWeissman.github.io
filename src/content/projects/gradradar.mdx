@@ -1,6 +1,6 @@
 ---
 title: "gradradar: Finding PhD Advisors with Search Instead of Spreadsheets"
-summary: "Picking a PhD advisor usually means weeks of clicking through faculty pages. gradradar turns publication data and faculty pages into one searchable database of 75,000 researchers at 109 universities, then ranks them against a student's own profile. Anyone can run it from the command line, and anyone can improve a record for the next person."
+summary: "Picking a PhD advisor usually means weeks of clicking through faculty pages. gradradar is an open-source command-line tool that turns publication data and faculty pages into one database of researchers at 109 universities, which you can search in plain English, with an LLM ranking the matches against your profile."
 date: 2026-11-28
 tags: [llm-pipelines, information-retrieval, data-engineering, search]
 featured: true
@@ -9,68 +9,88 @@ stack: [Python, DuckDB, PostgreSQL, Supabase, OpenAlex API, LiteLLM, Claude Haik
 links:
   github: https://github.com/TomerWeissman/gradradar
 metrics:
-  - { label: "Researchers, linked to their institutions and papers", value: "75,277" }
-  - { label: "Papers in the database", value: "686,336" }
-  - { label: "LLM cost to extract one faculty page", value: "≈ $0.0005" }
+  - { label: "Searchable researchers, each with a research summary, at 109 universities", value: "12,972" }
+  - { label: "Finance records taken from the wrong person's page, before and after the fix", value: "41% → 18%" }
+  - { label: "Benchmark researchers in optimization found with a summary, up from about 10", value: "19 of 21" }
 ---
 
 ## In short
 
-A student choosing a PhD advisor has to answer a simple question: who works on what I want to work on, at a place I could get into? The data exists, but it is spread across thousands of faculty pages, lab sites and paper lists. Most students end up with a spreadsheet and a few weeks of searching.
+A student choosing a PhD advisor has one main question: who works on what I want to work on? The answer is spread across thousands of faculty pages, lab sites and paper lists. Most students end up with a spreadsheet and a few weeks of searching.
 
-gradradar collects that data into one database and lets you search it in plain English. It starts from OpenAlex, an open index of academic papers, to find who publishes in a field at 109 universities in 15 countries. Then it finds each researcher's faculty page, has a small LLM pull out structured facts (department, career stage, research summary, contact, whether they mention taking students) and stores everything with its source. A search reads the student's profile, turns the question into filters, and ranks the matches.
+gradradar puts that information in one database you can search in plain English. It is a Python command-line tool that works in three steps:
 
-I built it in April for ML, CS and math, and extended it in November to financial engineering and operations research when a friend needed advisors in those fields. Adding the two fields, about 7,400 new US researchers, cost about $4 in LLM calls.
+1. **Find researchers.** It asks OpenAlex, a free index of academic papers, who publishes on chosen subjects at each of 109 universities in 15 countries. It downloads their most-cited papers too.
+2. **Describe them.** It finds each person's faculty page, and Claude Haiku pulls out facts such as department, career stage, research summary, email and whether they say they're taking students. Every fact keeps a link to the page it came from.
+3. **Search.** A student writes a short profile and asks a question. An LLM turns the question into filters, the database finds candidates, and a second LLM call ranks them against the profile.
+
+I built it in April 2026 for machine learning, CS and math. In November a friend needed advisors in financial engineering and operations research, so I added both fields. That covered about 7,400 US researchers for about $4 in LLM calls.
+
+**What I built:** the pipeline that connects off-the-shelf parts. It fetches and stores the data, finds each person's page and checks that it belongs to them, validates the LLM's output, plans and ranks searches, and lets users correct records. The parts are OpenAlex for paper data, DuckDuckGo for web search, Claude for extraction, and Postgres for full-text search.
+
+<Callout title="Status">
+The code is public and installs with one command (`pip install git+https://github.com/TomerWeissman/gradradar.git`). Searches normally run against a shared hosted database, and that database is offline at the moment. The numbers on this page come from the full local copy.
+</Callout>
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  A[OpenAlex<br/>topics × universities] --> B[Researchers + papers<br/>DuckDB]
+  A[OpenAlex<br/>subjects × universities] --> B[Researchers + papers<br/>local DuckDB file]
   B --> C[Find faculty page<br/>web search + name check]
-  C --> D[Extract fields<br/>Claude Haiku, validated]
-  B --> E[No page?<br/>summarize top papers]
+  C -- page found --> D[Extract facts<br/>Claude Haiku, validated]
+  C -- no page --> E[Summarize<br/>top paper titles]
   D --> F[(Hosted Postgres<br/>full-text search)]
   E --> F
   G[Student profile<br/>+ question] --> H[LLM turns question<br/>into filters]
   H --> F
-  F --> I[LLM re-ranks<br/>against the profile]
+  F --> I[LLM ranks matches<br/>against the profile]
 ```
 
-**Building the database.** For each university, gradradar asks OpenAlex for authors who publish in a set of topic IDs (for example, eleven topics for financial engineering), then downloads their most-cited papers. A local DuckDB file holds the working copy: 75,277 researchers, 686,336 papers and 967,607 author–paper links.
+**Building the database.** OpenAlex files every paper under numbered topics. I mapped each field to a list of them; financial engineering, for example, is eleven topics. For each university, gradradar asks for everyone who publishes in those topics, then downloads their most-cited papers. The working copy is a single DuckDB file on my machine, with 75,277 people, 686,336 papers and 967,607 author–paper links. Once built, it is copied to a hosted Postgres database so anyone can search it without downloading 2 GB.
 
-**Enriching each researcher.** Papers say what someone published, not whether they advise students or where their page is. gradradar searches the web for each person's faculty page, scrapes it, and sends the text to Claude Haiku with a fixed schema. Pydantic validates every answer before it is written. Researchers with no usable page get a short summary written from their eight most-cited paper titles, clearly labeled as based on publications.
+The 75,277 include everyone OpenAlex links to those schools, so students and postdocs are in there too. Search covers only the 12,972 who have a research summary: 9,075 written from their own page and 3,897 from their paper titles.
 
-**Searching.** The command line takes a question like "robust optimization for portfolios, US only." An LLM turns it into a query plan: search terms plus filters such as region, field, career stage or h-index. Postgres full-text search returns candidates, and a second LLM call ranks them against the student's profile. A `--no-llm` mode runs the same search for free.
+**Describing each researcher.** Papers show what someone published, but not their department or whether they advise students. gradradar searches the web for each person's faculty page, downloads it and sends the text to Claude Haiku. Haiku has to fill a fixed form: named fields, each with a set of allowed values. Pydantic, a Python validation library, checks every answer before it is saved. If no usable page turns up, gradradar writes a short summary from the person's eight most-cited paper titles, labeled "Based on publications." That costs a fraction of a page extraction.
 
-**Keeping it current.** Anyone can run `gradradar contribute <id>` to re-extract a researcher's page with their own API key. The contribution goes through a server function that limits rates and records the source page, model, contributor and time for every field, so bad data can be traced and reverted.
+**Searching.** The student's profile is a short Markdown file about their interests, background and goals. A question like "robust optimization for portfolios, US only" goes to an LLM, which returns a search plan: keywords plus filters such as region, career stage or field. Each researcher carries a field tag such as `finance` or `optimization`, based on which topic list they were found through. The database applies the filters exactly and returns a few dozen candidates. A second LLM call then scores each one against the profile and keeps the relevant ones, each with a one-line reason. With `--no-llm`, the same keyword search runs with no LLM calls and no cost, but the results are noticeably worse.
 
-## What went wrong, and what fixed it
+**Letting users fix records.** Anyone can run `gradradar contribute <id>` to re-read a researcher's page with their own API key, at about a tenth of a cent. A small server function stores the update along with the source page, model, contributor and time for each field, so a bad edit can be traced and undone.
 
-<Callout type="warning" title="41% of the first finance enrichments came from the wrong page">
-The first run "enriched" thousands of researchers, and the numbers looked good. An audit showed that 41% of the pages were not the person's at all: Rate My Professors entries, university home pages, login screens and other professors' bios.
+## The hard part: whose page is this?
+
+<Callout type="warning" title="41% of the first finance records came from the wrong page">
+The first finance run filled in 2,452 researcher records, and the totals looked good. Then I checked every record against the page it came from. 1,005 of them (41%) were not that person's page at all. They were Rate My Professors entries, bare university home pages, login screens and other professors' bios.
 </Callout>
 
-The web search was returning the most relevant page for a name and a university, which is often someone else. Two checks fixed most of it:
+The code took the top web result for a name plus a university, and that is often a page about someone else at the same school. I added two checks:
 
-- **The person's surname must appear on the page**, matched with accents removed and on word boundaries, so "Święch" matches "Swiech" but "Yu" doesn't match "Yuma County."
-- **Some URLs are never used**: rating sites, news sites, bare home pages and single-sign-on pages.
+- **The person's surname must appear on the page.** Accents are removed and only whole words count, so "Święch" matches "Swiech" but "Yu" doesn't match "Yuma County."
+- **Some kinds of page are never used.** That covers rating sites, news sites, bare home pages and sign-in pages, even when the search ranks them first.
 
-I reset the 1,005 bad records and ran them again. Other fixes came from real failures:
+I cleared the 1,005 bad records and ran them again. Then I hand-checked 40 random records from the rerun, and 40 from the older April data:
 
-- **The LLM's answers didn't always fit the database.** "Associate Professor," "Yes" and a confidence of 1.5 broke 570 inserts. Validators now map these to the allowed values or drop them.
-- **OpenAlex started metering its API.** Paging through results now needs a free key and has a daily budget. The fetcher stops cleanly when the budget runs out and resumes later.
-- **Searches ignored filters.** The hosted search dropped region and field filters, so "finance, US" returned finance researchers from Europe. Filters are now applied in the database query, and a field tag (`finance`, `optimization`) keeps generic words like "risk" from pulling in medicine.
+| Records | Taken from the wrong page |
+| --- | ---: |
+| Finance, first run (all records checked) | 1,005 of 2,452 (41%) |
+| Finance and operations research, after the fix (random sample) | 7 of 40 (18%) |
+| ML, CS and math, from April (random sample) | 2 of 40 (5%) |
+
+The fix more than halved the error, and the remaining mistakes have a clear pattern. Most were a different person with the same surname, sometimes at the same school: a "Hao Zhang" or "Pei Huang" profile that belonged to someone else. CS faculty mostly have distinctive personal pages, which is why the April data is cleaner. The next step is to also require the first name or initial, and the university's web domain.
+
+Two smaller fixes came from the same run. The LLM sometimes answered "Associate Professor" or "Yes" where the database expects `associate_professor` or `yes`, and that broke 570 writes; the validators now convert or drop such values. And OpenAlex started capping free use, so the fetcher now saves its place and resumes the next day.
 
 ## Does it find the right people?
 
-To check coverage, I listed 22 well-known US optimization researchers before the November expansion and looked them up. Ten were in the database with a description. After the expansion, 18 of the 21 at US schools were found. With the region filter on, 92% of results for finance queries were finance researchers.
+**Coverage.** I listed 21 well-known US optimization researchers as a benchmark. Before the operations-research expansion, about 10 were in the database with a summary. Now 19 are. One more is listed, possibly at an old university, and one is missing.
 
-The real test was the friend's search. From about 2,900 candidates matching his interests (robust and combinatorial optimization, quantitative finance, optimization for machine learning), I hand-picked a shortlist of 100 advisors in New York, Boston and California, each with a reason, a research summary and their key papers.
+**Precision.** I ran 16 finance searches with the US filter, using the keyword step alone without LLM ranking. 111 of the 120 results (92%) were finance researchers. The rest were people from other fields who use the same words, such as "risk" or "trading." Filtering by field tag removes them. Some searches returned fewer than 10 results, for the reason under Limits.
+
+**A real use.** For the friend, I ran about 30 topic searches matched to their interests: robust and combinatorial optimization, quantitative finance, and optimization for machine learning. That returned about 2,900 people. A small scoring script on top of the results ranked them by how many interests they matched, how cited they were, and whether they were near New York, Boston or California. It also dropped anyone with no recent papers. I read the top of that list and chose 100 advisors, each with a one-line reason and their key papers. The database did the finding, and the final choice was mine.
 
 ## Limits
 
-- **Data goes stale.** OpenAlex affiliations lag when people move, and some listed researchers have retired. A "no papers in three years" filter would catch most of them.
-- **Contact details are thin.** Only about 1 in 28 researchers has an email on file, because many faculty pages hide it.
-- **Full-text search needs every word to match.** Long questions can return few results; the LLM query step shortens them, but not always enough.
-- **Program data is empty.** The schema has tables for master's and PhD programs, but nothing fills them yet, so gradradar compares people, not programs.
+- **Some data is out of date.** OpenAlex is slow to update a researcher's university after they move. Some records describe people who have retired or died. A "papers in the last three years" filter catches most of them. I used it for the shortlist, and it is the next feature to add.
+- **Few emails.** About 1 in 6 researchers with a summary has an email on file, because many faculty pages don't show one.
+- **The keyword search is strict.** A researcher matches only if every search word appears in their text. That keeps results precise, but long questions can come back nearly empty. The planning step cuts questions down to key terms, but not always enough. Ranked or embedding-based matching is the fix.
+- **No program data.** gradradar compares people, not PhD or master's programs.
